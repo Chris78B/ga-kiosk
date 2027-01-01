@@ -12,6 +12,10 @@ CHECKSUM="${ARCHIVE}.sha256"
 
 PACKAGE_ITEMS=(
     "groupalarm_webinterface.py"
+    "groupalarm-maintenance.py"
+    "groupalarm-health.service"
+    "groupalarm-health.timer"
+    "groupalarm-manual-update.service"
     "groupalarm-kiosk.sh"
     "groupalarm-auto-update.sh"
     "groupalarm-apply-update-schedule.sh"

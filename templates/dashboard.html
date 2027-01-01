@@ -31,7 +31,7 @@
         }
 
         .container {
-            max-width: 1380px;
+            max-width: 1600px;
             margin: 0 auto;
         }
 
@@ -58,11 +58,12 @@
 
         .grid {
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+            grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
             gap: 18px;
         }
 
         .card {
+            min-width: 0;
             background: var(--panel);
             border: 1px solid var(--border);
             border-radius: 18px;
@@ -73,6 +74,13 @@
 
         .full {
             grid-column: 1 / -1;
+        }
+
+        .logs-card { grid-column: 1 / -1; }
+        .operations-grid {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 18px;
         }
 
         h1, h2 {
@@ -86,7 +94,7 @@
             font-size: 14px;
         }
 
-        input {
+        input, select {
             width: 100%;
             padding: 12px 14px;
             border-radius: 10px;
@@ -94,6 +102,7 @@
             background: rgba(255, 255, 255, 0.04);
             color: var(--text);
             margin-bottom: 14px;
+            color-scheme: dark;
         }
 
         input:focus {
@@ -211,7 +220,8 @@
         }
 
         .logs {
-            max-height: 360px;
+            min-height: 260px;
+            max-height: 55vh;
             overflow: auto;
             border-radius: 12px;
             background: rgba(0, 0, 0, 0.35);
@@ -220,9 +230,24 @@
             font-size: 13px;
             line-height: 1.5;
             white-space: pre-wrap;
+            overflow-wrap: anywhere;
+        }
+
+        .log-line { display: block; border-left: 3px solid transparent; padding: 2px 8px; }
+        .log-warning { color: #fcd34d; background: rgba(245, 158, 11, 0.09); border-left-color: #f59e0b; }
+        .log-error { color: #fecaca; background: rgba(239, 68, 68, 0.12); border-left-color: #ef4444; }
+        .log-legend { display: flex; gap: 16px; font-size: 13px; margin: 8px 0 12px; }
+        .log-legend span { padding: 3px 8px; border-left: 3px solid; }
+
+        @media (max-width: 1050px) {
+            .operations-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+            .operations-grid > .card:last-child { grid-column: 1 / -1; }
         }
 
         @media (max-width: 768px) {
+            .grid { grid-template-columns: minmax(0, 1fr); }
+            .operations-grid { grid-template-columns: minmax(0, 1fr); }
+            .logs-card { grid-column: 1 / -1; }
             body {
                 padding: 16px;
             }
@@ -331,14 +356,31 @@
                 </div>
             </section>
 
-            <section class="card full">
+            <div class="operations-grid full">
+            <section class="card">
                 <h2>System</h2>
+                <p>Update installiert Ubuntu-Paketaktualisierungen, einschließlich neuer Abhängigkeiten.
+                Kein Ubuntu-Versionswechsel, kein ga-kiosk-Release und kein explizites Snap-Update.</p>
                 <div class="buttons">
                     <button type="button" class="secondary" onclick="systemAction('update')">Update</button>
                     <button type="button" class="warn" onclick="systemAction('reboot')">Reboot</button>
                     <button type="button" class="danger" onclick="systemAction('shutdown')">Shutdown</button>
                     <button type="button" class="secondary" onclick="systemAction('cancel-shutdown')">Shutdown abbrechen</button>
                 </div>
+            </section>
+
+            <section class="card">
+                <h2>Wartung und Selbstheilung</h2>
+                <div class="checkbox"><input id="self_heal_enabled" type="checkbox">
+                    <label for="self_heal_enabled">Grafik und Chromium automatisch überwachen und wiederherstellen</label></div>
+                <div class="checkbox"><input id="self_heal_reboot" type="checkbox">
+                    <label for="self_heal_reboot">Bei erfolgloser Wiederherstellung Rechner neu starten (höchstens einmal in 24 Stunden)</label></div>
+                <p>Prüfung etwa alle 30 Sekunden, drei Fehlversuche vor Eingriff.
+                Zuerst Chromium, dann grafische Sitzung, zuletzt optional der Rechner.
+                Absichtlicher Stopp und laufende Updates pausieren die Überwachung.
+                Vollständige Kernel-Hänger benötigen einen gesondert geprüften Hardware-Watchdog.</p>
+                <div id="maintenanceStatus" class="subtitle">Wartungsstatus wird geladen...</div>
+                <button type="button" onclick="saveConfig()">Selbstheilung speichern</button>
             </section>
 
             <section class="card">
@@ -351,14 +393,38 @@
                 <input id="new_password_confirm" type="password">
                 <button type="button" onclick="changePassword()">Passwort aendern</button>
             </section>
+            </div>
 
-            <section class="card">
+            <section class="card logs-card">
                 <h2>Logs</h2>
+                <div class="log-legend"><span class="log-warning">Warnung</span><span class="log-error">Fehler</span></div>
+                <label for="logSource">Protokoll</label>
+                <select id="logSource" onchange="loadLogs().catch(e => showAlert(e.message, 'error'))">
+                    <option value="all">Alle Protokolle gemeinsam (zeitlich sortiert)</option>
+                    <option value="web">Webinterface</option><option value="system">System</option>
+                    <option value="kernel">Kernel</option><option value="graphics">LightDM / Grafik</option>
+                    <option value="services">Kiosk-Dienste</option><option value="update">Paketupdates</option>
+                    <option value="health">Selbstheilung</option><option value="kiosk">Openbox-Autostart</option>
+                    <option value="chromium">Chromium</option><option value="network">Netzwerk-Watchdog</option>
+                    <option value="heartbeat">Externer Heartbeat</option><option value="previous">Gesicherter vorheriger Start</option>
+                </select>
+                <label for="logSeverity">Schweregrad</label>
+                <select id="logSeverity" onchange="renderLogLines(currentLogs)">
+                    <option value="all">Alles</option><option value="warning">Warnungen und Fehler</option>
+                    <option value="error">Nur Fehler</option>
+                </select>
+                <label for="logBoot">Start (für System, Kernel, Grafik und Dienste)</label>
+                <select id="logBoot" onchange="loadLogs().catch(e => showAlert(e.message, 'error'))">
+                    <option value="current">Aktueller Start</option><option value="previous">Vorheriger Start</option>
+                </select>
+                <p class="subtitle">Die Startauswahl gilt für Journalquellen. Dateiprotokolle enthalten auch ältere Einträge.
+                Gemeinsam werden bis zu 1.000 der zuletzt geladenen Zeilen angezeigt.</p>
                 <div class="buttons" style="margin-bottom: 14px;">
                     <button type="button" class="secondary" onclick="loadLogs()">Neu laden</button>
-                    <button type="button" class="danger" onclick="clearLogs()">Leeren</button>
+                    <button type="button" class="danger" onclick="clearLogs()">Nur Webinterface-Log leeren</button>
                 </div>
-                <div id="logs" class="logs">Logs werden geladen...</div>
+                <div id="logs" class="logs" role="log" aria-label="Systemprotokoll" aria-live="off">Logs werden geladen...</div>
+                <div id="logCount" class="subtitle"></div>
             </section>
         </div>
     </div>
@@ -394,6 +460,8 @@
             document.getElementById('auto_update_day').value = config.auto_update_day || 'Sun';
             document.getElementById('auto_update_time').value = config.auto_update_time || '04:00';
             document.getElementById('auto_update_reboot').checked = !!config.auto_update_reboot;
+            document.getElementById('self_heal_enabled').checked = config.self_heal_enabled !== false;
+            document.getElementById('self_heal_reboot').checked = !!config.self_heal_reboot;
             document.getElementById('notify_email').value = config.notify_email || '';
             document.getElementById('watcher_enabled').checked = !!config.watcher_enabled;
             document.getElementById('watcher_url').value = config.watcher_url || '';
@@ -441,9 +509,54 @@
             applyNetworkStatus(await api('/api/network/status'));
         }
 
+        let currentLogs = [];
         async function loadLogs() {
-            const data = await api('/api/logs');
-            document.getElementById('logs').textContent = (data.logs || []).join('');
+            const data = await api('/api/logs?source=' + encodeURIComponent(document.getElementById('logSource').value)
+                + '&boot=' + encodeURIComponent(document.getElementById('logBoot').value));
+            currentLogs = data.logs || [];
+            renderLogLines(currentLogs);
+        }
+
+        function logLevel(line) {
+            if (/\b(error|err|fatal|critical|panic|failed|failure|fehler|segfault)\b|fehlgeschlagen|kritisch|out of memory|oom-kill/i.test(line)) return 'error';
+            if (/\bwarn(?:ing)?\b|warnung|zurueckgehalten|zurückgehalten/i.test(line)) return 'warning';
+            return 'info';
+        }
+
+        function renderLogLines(lines) {
+            const box = document.getElementById('logs');
+            const followEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 24;
+            const fragment = document.createDocumentFragment();
+            const filter = document.getElementById('logSeverity').value;
+            let shown = 0;
+            for (const raw of lines) {
+                const line = String(raw).replace(/\r?\n$/, '');
+                const level = logLevel(line);
+                if (filter === 'error' && level !== 'error') continue;
+                if (filter === 'warning' && level === 'info') continue;
+                shown++;
+                const row = document.createElement('span');
+                row.className = 'log-line log-' + level;
+                row.textContent = line || ' ';
+                fragment.appendChild(row);
+            }
+            box.replaceChildren(fragment);
+            if (!shown) box.textContent = 'Keine passenden Einträge in den geladenen Protokollzeilen.';
+            document.getElementById('logCount').textContent = shown + ' von ' + lines.length + ' geladenen Zeilen';
+            if (followEnd) box.scrollTop = box.scrollHeight;
+        }
+
+        async function loadMaintenance() {
+            const data = await api('/api/maintenance/status');
+            const h = data.health || {}, u = data.update || {}, incident = data.incident || {};
+            const date = value => value ? new Date(value * 1000).toLocaleString() : 'noch nicht vorhanden';
+            document.getElementById('maintenanceStatus').textContent =
+                'Selbstheilung: ' + (h.status || 'noch nicht geprüft') + ' – ' + (h.reason || '')
+                + ' | Letzte Prüfung: ' + date(h.checked)
+                + ' | Update: ' + (u.state || 'noch nicht ausgeführt') + ' – ' + (u.message || u.step || '')
+                + ' | Update-Ende: ' + date(u.finished)
+                + (u.reboot_required ? ' | Paketupdate benötigt einen Neustart' : '')
+                + ' | Letzter Vorfall: ' + (incident.reason || 'keiner') + ' (' + date(incident.time) + ')';
         }
 
         async function saveConfig() {
@@ -458,6 +571,8 @@
                         auto_update_day: document.getElementById('auto_update_day').value || 'Sun',
                         auto_update_time: document.getElementById('auto_update_time').value || '04:00',
                         auto_update_reboot: document.getElementById('auto_update_reboot').checked,
+                        self_heal_enabled: document.getElementById('self_heal_enabled').checked,
+                        self_heal_reboot: document.getElementById('self_heal_reboot').checked,
                         notify_email: document.getElementById('notify_email').value.trim(),
                         watcher_enabled: document.getElementById('watcher_enabled').checked,
                         watcher_url: document.getElementById('watcher_url').value.trim(),
@@ -542,10 +657,11 @@
             }
         }
 
-        Promise.all([loadConfig(), loadKioskStatus(), loadNetworkStatus(), loadLogs()]).catch(error => showAlert(error.message, 'error'));
+        Promise.all([loadConfig(), loadKioskStatus(), loadNetworkStatus(), loadLogs(), loadMaintenance()]).catch(error => showAlert(error.message, 'error'));
         window.setInterval(loadKioskStatus, 5000);
         window.setInterval(loadNetworkStatus, 15000);
         window.setInterval(loadLogs, 15000);
+        window.setInterval(() => loadMaintenance().catch(error => showAlert(error.message, 'error')), 15000);
     </script>
 </body>
 </html>

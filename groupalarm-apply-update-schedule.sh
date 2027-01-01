@@ -55,9 +55,10 @@ EOF
 systemctl daemon-reload
 
 if [ "${enabled}" = "true" ]; then
-    systemctl enable --now "${TIMER_UNIT}" >/dev/null 2>&1 || true
+    systemctl enable "${TIMER_UNIT}" >/dev/null
+    systemctl restart "${TIMER_UNIT}"
     echo "Auto-Update aktiv: ${day} ${time}"
 else
-    systemctl disable --now "${TIMER_UNIT}" >/dev/null 2>&1 || true
+    systemctl disable --now "${TIMER_UNIT}" >/dev/null
     echo "Auto-Update deaktiviert (Zeitplan gespeichert: ${day} ${time})"
 fi

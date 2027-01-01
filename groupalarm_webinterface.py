@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
-"""GroupAlarm Monitor Web Interface v5.6."""
+"""GroupAlarm Monitor Web Interface v5.7."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import os
 import re
 import secrets
 import subprocess
+from collections import deque
 from datetime import datetime, timedelta
 from functools import wraps
 from pathlib import Path
@@ -31,6 +32,7 @@ CRONTAB_CANDIDATES = [
 ]
 APPLY_SCHEDULE_SCRIPT = Path("/usr/local/bin/groupalarm-apply-update-schedule.sh")
 VALID_UPDATE_DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+MAINTENANCE = '/usr/local/sbin/groupalarm-maintenance.py'
 
 DEFAULT_CONFIG = {
     "groupalarm_url": "https://app.groupalarm.com/de/monitor",
@@ -41,6 +43,8 @@ DEFAULT_CONFIG = {
     "auto_update_day": "Sun",
     "auto_update_time": "04:00",
     "auto_update_reboot": False,
+    "self_heal_enabled": True,
+    "self_heal_reboot": False,
     "notify_email": "",
     "watcher_enabled": False,
     "watcher_url": "",
@@ -365,6 +369,8 @@ def api_save_config():
                             else "Sun"),
         "auto_update_time": str(data.get("auto_update_time", "04:00")).strip() or "04:00",
         "auto_update_reboot": bool(data.get("auto_update_reboot", False)),
+        "self_heal_enabled": bool(data.get("self_heal_enabled", config.get("self_heal_enabled", True))),
+        "self_heal_reboot": bool(data.get("self_heal_reboot", config.get("self_heal_reboot", False))),
         "notify_email": str(data.get("notify_email", "")).strip(),
         "watcher_enabled": bool(data.get("watcher_enabled", False)),
         "watcher_url": str(data.get("watcher_url", "")).strip(),
@@ -372,7 +378,8 @@ def api_save_config():
         "watcher_monitor_id": str(data.get("watcher_monitor_id", "groupalarm-monitor")).strip() or "groupalarm-monitor",
     })
     save_config(config)
-    apply_update_schedule(config)
+    if not apply_update_schedule(config):
+        return jsonify({"error": "Konfiguration gespeichert, aber Update-Zeitplan konnte nicht aktiviert werden. Logs pruefen."}), 500
     running, _ = run_kiosk_command("status")
     restarted = False
     if running:
@@ -419,12 +426,10 @@ def api_kiosk_action(action: str):
 @api_login_required
 def api_system_update():
     try:
-        run_kiosk_command("stop")
-        run_command(["sudo", "apt-get", "update"], timeout=300, check=True)
-        run_command(["sudo", "apt-get", "upgrade", "-y"], timeout=1200, check=True)
-        run_kiosk_command("start")
-        log("System-Update abgeschlossen")
-        return jsonify({"success": True, "message": "System-Update abgeschlossen"})
+        run_command(["sudo", "-n", "/usr/bin/systemctl", "start", "--no-block",
+                     "groupalarm-manual-update.service"], timeout=10, check=True)
+        log("System-Update angefordert")
+        return jsonify({"success": True, "message": "Update angefordert. Fortschritt und Ergebnis stehen unter Wartung und Logs."}), 202
     except Exception as exc:  # noqa: BLE001
         log(f"System-Update fehlgeschlagen: {exc}", level="ERROR")
         return jsonify({"error": str(exc)}), 500
@@ -468,10 +473,74 @@ def api_system_cancel_shutdown():
 @app.route("/api/logs", methods=["GET"])
 @api_login_required
 def api_logs():
-    if not LOG_FILE.exists():
-        return jsonify({"logs": []})
-    with LOG_FILE.open("r", encoding="utf-8") as handle:
-        return jsonify({"logs": handle.readlines()[-200:]})
+    source = request.args.get('source', 'all')
+    previous = request.args.get('boot') == 'previous'
+    allowed = {'web', 'kiosk', 'chromium', 'network', 'heartbeat', 'system', 'kernel',
+               'graphics', 'services', 'update', 'health', 'previous', 'all'}
+    if source not in allowed:
+        return jsonify({'error': 'Unbekannte Logquelle'}), 400
+    try:
+        text = combined_logs(previous) if source == 'all' else read_log_source(source, previous)
+        cfg = load_config()
+        for key in ('groupalarm_token', 'watcher_token', 'session_secret', 'admin_password_hash'):
+            if cfg.get(key):
+                text = text.replace(str(cfg[key]), '[VERDECKT]')
+        text = re.sub(r'(https?://[^\s?]+)\?[^\s]+', r'\1?[VERDECKT]', text)
+        return jsonify({'logs': text.splitlines(keepends=True)})
+    except (OSError, subprocess.SubprocessError) as exc:
+        return jsonify({'error': 'Protokoll konnte nicht gelesen werden: ' + str(exc)}), 500
+
+
+def read_log_source(source: str, previous: bool = False) -> str:
+    local = {'web': LOG_FILE, 'kiosk': CONFIG_DIR / 'openbox-autostart.log',
+             'chromium': CONFIG_DIR / 'chromium.log',
+             'network': CONFIG_DIR / 'groupalarm-network-watchdog.log',
+             'heartbeat': CONFIG_DIR / 'groupalarm-heartbeat.log'}
+    if source in local:
+        try:
+            with local[source].open(encoding='utf-8', errors='replace') as handle:
+                return ''.join(deque(handle, maxlen=250))[-100000:]
+        except FileNotFoundError:
+            return ''
+    args = ['sudo', '-n', MAINTENANCE, 'logs', '--source', source]
+    if previous:
+        args.append('--previous')
+    return run_command(args, timeout=15, check=True).stdout
+
+
+def combined_logs(previous: bool = False) -> str:
+    # Journal already includes kernel/graphics/service messages; do not fetch
+    # those journal views again and show every entry three times.
+    sources = {'system': 'System/Kernel/Dienste', 'web': 'Webinterface', 'kiosk': 'Openbox',
+               'chromium': 'Chromium', 'network': 'Netzwerk', 'heartbeat': 'Heartbeat',
+               'update': 'Paketupdates', 'health': 'Selbstheilung'}
+    rows = []
+    for source, label in sources.items():
+        timestamp = 0.0
+        try:
+            text = read_log_source(source, previous)
+        except (OSError, subprocess.SubprocessError):
+            text = datetime.now().strftime('%Y-%m-%d %H:%M:%S') + ' WARNING: Protokoll konnte nicht geladen werden'
+        for line in text.splitlines():
+            match = re.search(r'\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:\d{2})?', line)
+            if match:
+                try:
+                    timestamp = datetime.fromisoformat(match.group().replace(',', '.')).timestamp()
+                except ValueError:
+                    pass
+            rows.append((timestamp, len(rows), f'[{label}] {line}\n'))
+    rows.sort(key=lambda row: (row[0], row[1]))
+    return ''.join(row[2] for row in rows[-1000:])
+
+
+@app.route('/api/maintenance/status')
+@api_login_required
+def api_maintenance_status():
+    try:
+        result = run_command(['sudo', '-n', MAINTENANCE, 'status'], timeout=15, check=True)
+        return jsonify(json.loads(result.stdout))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return jsonify({'error': 'Wartungsstatus nicht verfuegbar. Installation pruefen.'}), 503
 
 
 @app.route("/api/logs/clear", methods=["POST"])
@@ -487,5 +556,5 @@ def api_logs_clear():
 
 
 if __name__ == "__main__":
-    log("GroupAlarm Monitor Web Interface v5.6 startet")
+    log("GroupAlarm Monitor Web Interface v5.7 startet")
     app.run(host="0.0.0.0", port=8080, debug=False, use_reloader=False)

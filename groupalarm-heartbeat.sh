@@ -7,7 +7,7 @@ set -euo pipefail
 
 CONFIG_FILE="/home/groupalarm/.groupalarm-monitor/config.json"
 LOG_FILE="/home/groupalarm/.groupalarm-monitor/groupalarm-heartbeat.log"
-VERSION="5.6"
+VERSION="5.7"
 
 log() {
     local timestamp

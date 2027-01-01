@@ -1,0 +1,11 @@
+[Unit]
+Description=GroupAlarm 5.7 graphics health and recovery
+After=lightdm.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/groupalarm-maintenance.py health
+TimeoutStartSec=90
+UMask=0027
+StandardOutput=journal
+StandardError=journal

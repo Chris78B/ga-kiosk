@@ -1,7 +1,7 @@
 #!/bin/bash
 #
-# GroupAlarm Monitor Installer v5.6
-# Installs the consolidated 5.6 layout:
+# GroupAlarm Monitor Installer v5.7
+# Installs the consolidated 5.6 runtime with the 5.7 display-manager fix:
 # - Openbox owns Chromium kiosk startup
 # - systemd owns background services only
 # - Weekly auto-update via systemd timer (not cron)
@@ -85,6 +85,10 @@ prepare_payload() {
         "groupalarm-heartbeat.timer"
         "groupalarm-auto-update.service"
         "groupalarm-auto-update.timer"
+        "groupalarm-maintenance.py"
+        "groupalarm-health.service"
+        "groupalarm-health.timer"
+        "groupalarm-manual-update.service"
     )
 
     local file
@@ -127,6 +131,9 @@ install_packages() {
         python3
         python3-flask
         python3-werkzeug
+        python3-websocket
+        logrotate
+        xterm
         chromium-browser
         openbox
         lightdm
@@ -166,7 +173,7 @@ ensure_directories() {
 }
 
 install_runtime_files() {
-    log_info "Installiere 5.6-Laufzeitdateien..."
+    log_info "Installiere 5.7-Laufzeitdateien..."
 
     install -m 0755 "${PAYLOAD_DIR}/groupalarm_webinterface.py" "${INSTALL_BIN_DIR}/groupalarm-webinterface.py"
     install -m 0755 "${PAYLOAD_DIR}/groupalarm-kiosk.sh" "${INSTALL_BIN_DIR}/groupalarm-kiosk.sh"
@@ -186,6 +193,12 @@ install_runtime_files() {
     install -m 0644 "${PAYLOAD_DIR}/groupalarm-heartbeat.timer" "${SYSTEMD_DIR}/groupalarm-heartbeat.timer"
     install -m 0644 "${PAYLOAD_DIR}/groupalarm-auto-update.service" "${SYSTEMD_DIR}/groupalarm-auto-update.service"
     install -m 0644 "${PAYLOAD_DIR}/groupalarm-auto-update.timer" "${SYSTEMD_DIR}/groupalarm-auto-update.timer"
+    install -d -m 0755 /usr/local/sbin
+    install -m 0755 -o root -g root "${PAYLOAD_DIR}/groupalarm-maintenance.py" /usr/local/sbin/groupalarm-maintenance.py
+    local unit
+    for unit in groupalarm-health.service groupalarm-health.timer groupalarm-manual-update.service; do
+        install -m 0644 -o root -g root "${PAYLOAD_DIR}/${unit}" "${SYSTEMD_DIR}/${unit}"
+    done
     # WLAN power-save drop-in (NetworkManager).
     mkdir -p "${NM_CONF_DIR}"
     install -m 0644 -o root -g root "${PAYLOAD_DIR}/10-groupalarm-powersave.conf" "${NM_CONF_DIR}/10-groupalarm-powersave.conf"
@@ -257,14 +270,64 @@ EOF
     fi
     chown "${SERVICE_USER}:${SERVICE_GROUP}" "${USER_HOME}/.dmrc"
 
+    # Kiosk user only: desktop release-upgrade popups must not cover the monitor.
+    mkdir -p "${USER_HOME}/.config/autostart"
+    cat > "${USER_HOME}/.config/autostart/update-notifier.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Update Notifier
+Hidden=true
+EOF
+    chown -R "${SERVICE_USER}:${SERVICE_GROUP}" "${USER_HOME}/.config/autostart"
+
     log_success "LightDM Auto-Login konfiguriert (autologin-session=openbox erzwungen)"
+}
+
+configure_default_display_manager() {
+    local lightdm_binary lightdm_unit selected_unit
+    lightdm_binary=$(command -v lightdm) || {
+        log_error "LightDM wurde nicht installiert."
+        return 1
+    }
+    lightdm_unit=$(systemctl show lightdm.service --property=FragmentPath --value)
+    if [[ -z "${lightdm_unit}" || ! -f "${lightdm_unit}" ]]; then
+        log_error "Die systemd-Unit fuer LightDM fehlt."
+        return 1
+    fi
+    # Do not silently overwrite an administrator's regular unit file or mask.
+    local alias_file="${SYSTEMD_DIR}/display-manager.service"
+    if [[ ( -e "${alias_file}" && ! -L "${alias_file}" ) ||
+          ( -L "${alias_file}" && "$(readlink -f "${alias_file}")" = /dev/null ) ]]; then
+        log_error "${alias_file} ist eine eigene Unit oder maskiert. Bitte manuell klaeren."
+        return 1
+    fi
+
+    # Ubuntu keeps three selections: debconf, the default binary, and the
+    # systemd alias. Writing only LightDM's seat config leaves GDM selected.
+    printf 'lightdm shared/default-x-display-manager select lightdm\n' | debconf-set-selections
+    printf '%s\n' "${lightdm_binary}" > /etc/X11/default-display-manager
+    ln -sfn "${lightdm_unit}" "${alias_file}"
+    systemctl daemon-reload
+
+    selected_unit=$(readlink -f "${alias_file}")
+    if [[ "$(cat /etc/X11/default-display-manager)" != "${lightdm_binary}" ||
+          "${selected_unit}" != "$(readlink -f "${lightdm_unit}")" ]]; then
+        log_error "LightDM konnte nicht als Standard-Anzeigemanager verifiziert werden."
+        return 1
+    fi
+    # Deliberately no stop/restart: the current graphical session stays alive.
+    log_success "LightDM als Standard-Anzeigemanager verifiziert"
+    log_warn "Die laufende grafische Sitzung bleibt erhalten. Bitte nach der Installation neu starten."
 }
 
 configure_sudoers() {
     cat > "${SUDOERS_FILE}" <<'EOF'
-# GroupAlarm Monitor v5.6
-groupalarm ALL=(root) NOPASSWD: /usr/bin/apt-get update
-groupalarm ALL=(root) NOPASSWD: /usr/bin/apt-get upgrade -y
+# GroupAlarm Monitor v5.7
+# Updates run as a root-owned systemd job; no arbitrary apt invocation from Flask.
+groupalarm ALL=(root) NOPASSWD: /usr/bin/systemctl start --no-block groupalarm-manual-update.service
+groupalarm ALL=(root) NOPASSWD: /usr/bin/systemctl start --no-block groupalarm-auto-update.service
+groupalarm ALL=(root) NOPASSWD: /usr/local/sbin/groupalarm-maintenance.py status
+groupalarm ALL=(root) NOPASSWD: /usr/local/sbin/groupalarm-maintenance.py logs *
 groupalarm ALL=(root) NOPASSWD: /usr/bin/systemctl restart groupalarm-webinterface.service
 # Auto-update schedule + WLAN provisioning helpers (called by the web interface)
 groupalarm ALL=(root) NOPASSWD: /usr/local/bin/groupalarm-apply-update-schedule.sh
@@ -328,9 +391,38 @@ configure_systemd() {
     systemctl restart groupalarm-webinterface.service
     systemctl restart groupalarm-network-watchdog.service >/dev/null 2>&1 || true
     systemctl restart groupalarm-heartbeat.timer >/dev/null 2>&1 || true
+    systemctl enable --now groupalarm-health.timer
     # Render the weekly update schedule from config.json and (de)activate the timer.
-    "${INSTALL_BIN_DIR}/groupalarm-apply-update-schedule.sh" >/dev/null 2>&1 || true
-    log_success "Systemd fuer 5.6 konfiguriert"
+    "${INSTALL_BIN_DIR}/groupalarm-apply-update-schedule.sh"
+    log_success "Systemd fuer 5.7 konfiguriert"
+}
+
+configure_diagnostics() {
+    mkdir -p /etc/systemd/journald.conf.d /var/log/journal
+    cat > /etc/systemd/journald.conf.d/60-groupalarm.conf <<'EOF'
+[Journal]
+Storage=persistent
+SystemMaxUse=200M
+SystemKeepFree=500M
+MaxRetentionSec=14day
+SyncIntervalSec=30s
+EOF
+    systemd-tmpfiles --create --prefix /var/log/journal
+    systemctl restart systemd-journald.service
+    journalctl --flush
+    cat > /etc/logrotate.d/groupalarm-kiosk <<'EOF'
+/home/groupalarm/.groupalarm-monitor/*.log {
+    daily
+    maxsize 2M
+    rotate 5
+    compress
+    missingok
+    notifempty
+    copytruncate
+    su groupalarm groupalarm
+}
+EOF
+    log_success "Persistentes Journal (14 Tage/max. 200 MB) und Logrotation eingerichtet"
 }
 
 print_summary() {
@@ -338,7 +430,7 @@ print_summary() {
     host_ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
 
     echo
-    echo -e "${GREEN}GroupAlarm Monitor 5.6 wurde installiert.${NC}"
+    echo -e "${GREEN}GroupAlarm Monitor 5.7 wurde installiert.${NC}"
     echo
     echo "Webinterface:"
     echo "  http://${host_ip:-<ip>}:8080"
@@ -346,6 +438,7 @@ print_summary() {
     echo "Wichtige Punkte:"
     echo "  - Chromium wird nicht ueber groupalarm-monitor.service gefuehrt."
     echo "  - Openbox startet den Kiosk ueber /usr/local/bin/groupalarm-kiosk.sh."
+    echo "  - LightDM ist als Standard gesetzt; die Umstellung erfolgt beim naechsten Neustart."
     echo "  - Woechentliches Update laeuft ueber groupalarm-auto-update.timer (systemd)."
     echo "  - WLAN systemweit ablegen (einmalig, keyring-unabhaengig):"
     echo "      sudo /usr/local/bin/groupalarm-wifi-setup.sh '<SSID>' '<WLAN-Passwort>'"
@@ -360,7 +453,7 @@ print_summary() {
 
 main() {
     require_root
-    log_info "Starte GroupAlarm Monitor Installer v5.6..."
+    log_info "Starte GroupAlarm Monitor Installer v5.7..."
     ensure_user
     install_packages
     prepare_payload
@@ -368,7 +461,9 @@ main() {
     install_runtime_files
     write_initial_config
     configure_lightdm
+    configure_default_display_manager
     configure_sudoers
+    configure_diagnostics
     configure_systemd
     provision_wifi
     print_summary

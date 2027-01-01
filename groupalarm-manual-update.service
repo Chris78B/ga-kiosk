@@ -1,0 +1,12 @@
+[Unit]
+Description=GroupAlarm 5.7 manual system update
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/groupalarm-maintenance.py update
+TimeoutStartSec=infinity
+UMask=0027
+StandardOutput=journal
+StandardError=journal

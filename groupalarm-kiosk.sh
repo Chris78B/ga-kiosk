@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# GroupAlarm Monitor Kiosk Controller v5.6
+# GroupAlarm Monitor Kiosk Controller v5.7
 # Openbox starts this script once with "start". The web interface uses the
 # same commands to manage Chromium inside the active desktop session.
 
@@ -182,8 +182,12 @@ start_kiosk() {
     apply_x11_settings
     ensure_unclutter
     rm -f "${STOP_FILE}"
+    mkdir -p "${HOME}/snap/chromium/common/ga-kiosk-profile"
 
     "${chromium_bin}" \
+        --remote-debugging-address=127.0.0.1 \
+        --remote-debugging-port=9222 \
+        --user-data-dir="${HOME}/snap/chromium/common/ga-kiosk-profile" \
         --kiosk \
         --start-maximized \
         --incognito \
@@ -204,7 +208,7 @@ start_kiosk() {
         --disable-hung-renderer-warning \
         --disable-preconnect \
         --disable-sync \
-        "${target_url}" >/dev/null 2>&1 &
+        "${target_url}" >>"${STATE_DIR}/chromium.log" 2>&1 &
 
     local chromium_pid=$!
     echo "${chromium_pid}" > "${PID_FILE}"

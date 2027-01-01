@@ -12,6 +12,10 @@ Dieses Repo enthält alles, was dafür auf dem Ubuntu-Rechner installiert wird:
 - **Wöchentlicher Auto-Update-Timer** (systemd, holt verpasste Läufe nach)
 - **WLAN-Provisionierung** — hinterlegt Zugangsdaten systemweit und keyring-unabhängig
 - **Installer** (`groupalarm-install.sh`) — idempotent, dient sowohl für Erstinstallation als auch für Updates
+- **Diagnose und Selbstheilung (5.7)** — persistentes Journal, auswählbare Logs,
+  Grafik-/Chromium-Prüfung mit abgestufter Wiederherstellung und optionalem Neustart
+- **Paketupdates (5.7)** — root-eigene Jobs mit verlässlichem Ergebnis und Fortschrittsanzeige,
+  ohne Ubuntu-Versionswechsel (Details: `CHANGELOG_5.7.md`)
 
 ## Installation / Update
 
@@ -39,12 +43,22 @@ sudo bash bootstrap.sh
 - installiert Systemabhängigkeiten (Python/Flask, Chromium, Openbox, LightDM, NetworkManager, jq, …)
 - legt den Systembenutzer `groupalarm` an (falls nicht vorhanden)
 - deployt alle Laufzeitdateien nach `/usr/local/bin` bzw. `/etc/systemd/system`
-- konfiguriert LightDM-Autologin (inkl. erzwungener Openbox-Session, siehe `CHANGELOG_5.6.md`)
+- setzt LightDM als Standard-Anzeigemanager und konfiguriert Autologin mit Openbox
+  (ab Installer 5.7; die laufende Sitzung bleibt bis zum Neustart erhalten)
 - richtet die notwendigen `sudoers`-Regeln für Netzwerk-Recovery und Auto-Update ein
 - aktiviert die systemd-Services/-Timer
 - optional: WLAN systemweit hinterlegen, wenn `GROUPALARM_WIFI_SSID`/`GROUPALARM_WIFI_PSK` gesetzt sind
 
-Details und Versionsverlauf: siehe `CHANGELOG_5.6.md`.
+Details und Versionsverlauf: siehe `CHANGELOG_5.7.md` und `CHANGELOG_5.6.md`.
+
+Nach einem Update auf 5.7 einmal neu starten, damit Chromium den lokalen
+Diagnosekanal und das eigene Profil verwendet. Selbstheilung ist standardmäßig
+aktiv; automatische Rechner-Neustarts müssen im Dashboard separat erlaubt
+werden. Ein Hardware-Watchdog wird nicht aktiviert. Die VM bleibt auf Ubuntu 24.04.
+
+Für Wartung den Kiosk kontrolliert stoppen:
+`sudo -u groupalarm env HOME=/home/groupalarm /usr/local/bin/groupalarm-kiosk.sh stop`.
+Das respektiert auch die Selbstheilung. Mit `start` wird der Kiosk wieder aktiviert.
 
 ## Konfiguration
 
